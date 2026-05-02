@@ -8,11 +8,13 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AgentMessageEvent;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::ImageGenerationEndEvent;
 use codex_protocol::protocol::RolloutItem;
 use codex_protocol::protocol::RolloutLine;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::TurnContextItem;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_utils_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use std::fs;
 use std::fs::File;
@@ -297,6 +299,66 @@ async fn recorder_materializes_on_flush_with_pending_items() -> std::io::Result<
     assert_eq!(text_after_second_persist, text);
 
     recorder.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn record_items_strips_image_generation_results_from_rollout() -> std::io::Result<()> {
+    let home = TempDir::new().expect("temp dir");
+    let config = test_config(home.path());
+    let thread_id = ThreadId::new();
+    let recorder = RolloutRecorder::new(
+        &config,
+        RolloutRecorderParams::new(
+            thread_id,
+            /*forked_from_id*/ None,
+            SessionSource::Exec,
+            BaseInstructions::default(),
+            Vec::new(),
+            EventPersistenceMode::Limited,
+        ),
+        /*state_db_ctx*/ None,
+        /*state_builder*/ None,
+    )
+    .await?;
+
+    let inline_result = "data:image/png;base64,large-inline-payload".to_string();
+    let saved_path = AbsolutePathBuf::try_from(home.path().join("generated_images/image.png"))
+        .expect("absolute path");
+    recorder
+        .record_items(&[
+            RolloutItem::ResponseItem(ResponseItem::ImageGenerationCall {
+                id: "ig-1".to_string(),
+                status: "completed".to_string(),
+                revised_prompt: Some("a friendly robot".to_string()),
+                result: inline_result.clone(),
+            }),
+            RolloutItem::EventMsg(EventMsg::ImageGenerationEnd(ImageGenerationEndEvent {
+                call_id: "ig-1".to_string(),
+                status: "completed".to_string(),
+                revised_prompt: Some("a friendly robot".to_string()),
+                result: inline_result.clone(),
+                saved_path: Some(saved_path.clone()),
+            })),
+        ])
+        .await?;
+    recorder.persist().await?;
+    recorder.shutdown().await?;
+
+    let text = std::fs::read_to_string(recorder.rollout_path())?;
+    assert!(
+        !text.contains(&inline_result),
+        "rollout should not persist generated image bytes"
+    );
+    assert!(
+        text.contains("a friendly robot"),
+        "rollout should preserve revised prompt metadata"
+    );
+    assert!(
+        text.contains(&saved_path.to_string()),
+        "rollout should preserve saved image path"
+    );
+
     Ok(())
 }
 

@@ -193,12 +193,26 @@ fn sanitize_rollout_item_for_persistence(
     item: RolloutItem,
     mode: EventPersistenceMode,
 ) -> RolloutItem {
-    if mode != EventPersistenceMode::Extended {
-        return item;
-    }
-
     match item {
+        RolloutItem::ResponseItem(ResponseItem::ImageGenerationCall {
+            id,
+            status,
+            revised_prompt,
+            result: _,
+        }) => RolloutItem::ResponseItem(ResponseItem::ImageGenerationCall {
+            id,
+            status,
+            revised_prompt,
+            result: String::new(),
+        }),
+        RolloutItem::EventMsg(EventMsg::ImageGenerationEnd(mut event)) => {
+            event.result.clear();
+            RolloutItem::EventMsg(EventMsg::ImageGenerationEnd(event))
+        }
         RolloutItem::EventMsg(EventMsg::ExecCommandEnd(mut event)) => {
+            if mode != EventPersistenceMode::Extended {
+                return RolloutItem::EventMsg(EventMsg::ExecCommandEnd(event));
+            }
             // Persist only a bounded aggregated summary of command output.
             event.aggregated_output = truncate_middle_chars(
                 &event.aggregated_output,
